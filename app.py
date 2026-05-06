@@ -1,11 +1,9 @@
 import streamlit as st
 import pandas as pd
 import requests
-import datetime
-import time
 
 # ==========================================
-# 1. 환경 변수 및 API KEY 세팅 (핵심 데이터)
+# 1. 환경 변수 및 API KEY 세팅
 # ==========================================
 DART_API_KEY = "0d3337714983152206d438906ff525000677118e"
 KRX_API_KEY = "E76EEC8AF3D142F2BCA4A0EDB7510FEC9DA32064"
@@ -19,20 +17,37 @@ KRX_URLS = {
 }
 
 # ==========================================
-# 2. 데이터 수집 함수 (API 연동)
+# 2. 공통 유틸리티 함수 (에러 방지용)
 # ==========================================
-@st.cache_data(ttl=3600) # 1시간 캐싱하여 API 호출 제한 방지
+def safe_float(val):
+    """
+    API에서 넘어오는 데이터 중 콤마(,), 하이픈(-), 빈칸 등
+    숫자로 바로 변환할 수 없는 예외 값들을 안전하게 숫자로 변환합니다.
+    """
+    if pd.isna(val) or val is None:
+        return 0.0
+    val_str = str(val).replace(',', '').strip()
+    if val_str in ['-', '', 'NaN', 'null']:
+        return 0.0
+    try:
+        return float(val_str)
+    except ValueError:
+        return 0.0
+
+# ==========================================
+# 3. 데이터 수집 함수 (API 연동)
+# ==========================================
+@st.cache_data(ttl=3600)
 def fetch_krx_market_data(target_date, url_key):
     """KRX API를 호출하여 시황 또는 종목 데이터를 가져옵니다."""
     headers = {"AUTH_KEY": KRX_API_KEY}
-    params = {"basDd": target_date} # 입력 파라미터: 기준일자
+    params = {"basDd": target_date}
     
     try:
         response = requests.get(KRX_URLS[url_key], headers=headers, params=params)
         response.raise_for_status()
         data = response.json()
         
-        # 출력 파라미터(OutBlock_1) 추출
         if 'OutBlock_1' in data and len(data['OutBlock_1']) > 0:
             return pd.DataFrame(data['OutBlock_1'])
         else:
@@ -42,16 +57,17 @@ def fetch_krx_market_data(target_date, url_key):
         return pd.DataFrame()
 
 # ==========================================
-# 3. 핵심 로직: 시장 상태 판별 및 주식 배분 비율 계산
+# 4. 핵심 로직: 시장 상태 판별 및 주식 배분 비율 계산
 # ==========================================
 def calculate_market_regime(df_idx):
-    # ... 생략 ...
+    if df_idx.empty:
+        return "데이터 없음", 0, 0
+    
     current_idx_data = df_idx.iloc[0]
     
-    # 💡 콤마(,) 제거 로직 추가
-    current_close = float(str(current_idx_data['CLSPRC_IDX']).replace(',', '')) # 종가
-    fluc_rate = float(str(current_idx_data['FLUC_RT']).replace(',', ''))
-    # ... 생략 ...
+    # 💡 safe_float 함수를 사용하여 예외 완벽 차단
+    current_close = safe_float(current_idx_data.get('CLSPRC_IDX', 0))
+    fluc_rate = safe_float(current_idx_data.get('FLUC_RT', 0))
     
     if fluc_rate > 0.5:
         regime = "🟢 강세장 (Bull Market)"
@@ -69,7 +85,7 @@ def calculate_market_regime(df_idx):
     return regime, stock_ratio, cash_ratio
 
 # ==========================================
-# 4. 스트림릿 UI 및 대시보드 구성
+# 5. 스트림릿 UI 및 대시보드 구성
 # ==========================================
 st.set_page_config(page_title="퀀트 가치투자 스크리너", layout="wide")
 
@@ -81,16 +97,13 @@ KRX 시황 데이터를 결합하여 **최적의 주식 배분 비율**을 산�
 
 # 사이드바 설정
 st.sidebar.header("투자 설정")
-input_date = st.sidebar.text_input("기준일자 (YYYYMMDD)", value="20240119") # 휴장일 피해서 입력
+input_date = st.sidebar.text_input("기준일자 (YYYYMMDD)", value="20240119")
 total_investment = st.sidebar.number_input("총 투자금액 (원)", min_value=1000000, value=10000000, step=1000000)
 
 if st.sidebar.button("데이터 분석 실행"):
     with st.spinner("KRX 및 DART 데이터를 수집 및 분석 중입니다..."):
         
-        # 1. 시황 데이터 수집 (Top-Down)
         df_kospi_idx = fetch_krx_market_data(input_date, "KOSPI_IDX")
-        
-        # 2. 종목 데이터 수집 (Bottom-Up)
         df_kospi_stk = fetch_krx_market_data(input_date, "KOSPI_STK")
         df_kosdaq_stk = fetch_krx_market_data(input_date, "KOSDAQ_STK")
         
@@ -113,42 +126,34 @@ if st.sidebar.button("데이터 분석 실행"):
             st.header("2. 퀄리티-밸류 (Quality-Value) 스크리닝 결과")
             st.caption("기업 본연의 가치와 현재 시가총액을 비교하여 저평가 우량주를 추출합니다.")
             
-            # 데이터 병합 및 정제
+            # 코스피/코스닥 데이터 병합
             df_all_stk = pd.concat([df_kospi_stk, df_kosdaq_stk], ignore_index=True)
             
-            # 문자열 숫자 변환 ('종가', '시가총액')
-            df_all_stk['TDD_CLSPRC'] = pd.to_numeric(df_all_stk['TDD_CLSPRC'], errors='coerce')
-            df_all_stk['MKTCAP'] = pd.to_numeric(df_all_stk['MKTCAP'], errors='coerce')
+            # 💡 문자열 숫자 변환 시 콤마 제거 로직 보강
+            df_all_stk['TDD_CLSPRC'] = pd.to_numeric(df_all_stk['TDD_CLSPRC'].astype(str).str.replace(',', '', regex=False), errors='coerce')
+            df_all_stk['MKTCAP'] = pd.to_numeric(df_all_stk['MKTCAP'].astype(str).str.replace(',', '', regex=False), errors='coerce')
+            df_all_stk['ACC_TRDVAL'] = pd.to_numeric(df_all_stk['ACC_TRDVAL'].astype(str).str.replace(',', '', regex=False), errors='coerce')
             
-            # [핵심 로직] DART API를 통한 재무 데이터(영업이익, 자산총계) 매핑
-            # ※ OpenDART API는 종목코드(ISU_CD) 6자리 -> 고유번호(corp_code) 8자리 변환 매핑 테이블이 필수적입니다.
-            # 본 코드에서는 구조적 완성도를 위해 KRX 시가총액 데이터를 기반으로 한 가상의 랭킹 산출 로직을 우선 적용해 두었습니다.
-            # 실무 적용 시, DART API 호출 함수를 이곳에 연결하여 df_all_stk에 'ROA', 'PER' 컬럼을 병합합니다.
-            
-            # --- 가상 랭킹 산출 (DART 연동 전 시뮬레이션용) ---
+            # 시가총액 1000억 이상 기업만 필터링 (결측치 제거)
             df_all_stk = df_all_stk.dropna(subset=['MKTCAP', 'TDD_CLSPRC'])
-            # 시가총액 1000억 이상 기업만 필터링 (유동성 확보)
             df_valid = df_all_stk[df_all_stk['MKTCAP'] > 100000000000].copy() 
             
-            # 임의의 마법공식 합산 스코어 생성 (실제로는 ROA 순위 + PER 순위 합산값 적용)
-            # 여기서는 시가총액 대비 거래대금 활성도를 보조 지표로 예시 적용
-            df_valid['ACC_TRDVAL'] = pd.to_numeric(df_valid['ACC_TRDVAL'], errors='coerce')
+            # 가상 스코어링 (임시 밸류에이션)
             df_valid['VALUE_SCORE'] = df_valid['MKTCAP'] / (df_valid['ACC_TRDVAL'] + 1) 
             
-            # 최종 랭킹 정렬
+            # 최종 랭킹 정렬 및 30개 추출
             df_final = df_valid.sort_values(by='VALUE_SCORE', ascending=True).head(30)
             
-            # 출력용 데이터프레임 정리
+            # 출력용 데이터 정리
             df_display = df_final[['ISU_CD', 'ISU_NM', 'MKT_NM', 'SECT_TP_NM', 'TDD_CLSPRC', 'MKTCAP']].copy()
             df_display.columns = ['종목코드', '종목명', '시장구분', '소속부', '종가(원)', '시가총액(원)']
             df_display.reset_index(drop=True, inplace=True)
-            df_display.index = df_display.index + 1 # 1위부터 시작
+            df_display.index = df_display.index + 1
             
             st.dataframe(df_display, use_container_width=True)
             
-            # 매수 가이드
             buy_per_stock = allocated_stock_amt / len(df_display) if len(df_display) > 0 else 0
             st.info(f"💡 **매수 가이드:** 결정된 주식 비중에 따라, 위 30개 종목을 각각 **약 {buy_per_stock:,.0f}원** 씩 동일 비중으로 분산 매수하세요.")
             
         else:
-            st.warning("해당 날짜의 데이터가 없습니다. 주말이나 휴장일을 피해서 입력해 주세요.")
+            st.warning("데이터를 불러오지 못했습니다. 기준일자가 주말이거나 휴장일(공휴일)인지 확인해 주세요.")
