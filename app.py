@@ -45,23 +45,13 @@ def fetch_krx_market_data(target_date, url_key):
 # 3. 핵심 로직: 시장 상태 판별 및 주식 배분 비율 계산
 # ==========================================
 def calculate_market_regime(df_idx):
-    """
-    코스피 지수 데이터를 바탕으로 현재 시장의 상승/하락 추세를 판별하고,
-    그에 따른 안전한 주식/현금 배분 비율을 도출합니다.
-    """
-    if df_idx.empty:
-        return "데이터 없음", 0, 0
-    
-    # KOSPI 200 등 대표 지수 추출 (예시로 첫 번째 지수 사용)
+    # ... 생략 ...
     current_idx_data = df_idx.iloc[0]
-    current_close = float(current_idx_data['CLSPRC_IDX']) # 종가
     
-    # [핵심 로직] 원래는 200일 이평선을 API로 과거 200일 치를 불러와야 하나, 
-    # 단일 기준일자(basDd) API 특성상 과도한 트래픽이 발생합니다.
-    # 여기서는 시뮬레이션을 위해 '등락률(FLUC_RT)'과 하드코딩된 임계값을 기준으로 시장을 평가합니다.
-    # ※ 향후 고도화 시: DB에 매일 종가를 적재하여 200일 이평선을 자체 연산하도록 수정
-    
-    fluc_rate = float(current_idx_data['FLUC_RT'])
+    # 💡 콤마(,) 제거 로직 추가
+    current_close = float(str(current_idx_data['CLSPRC_IDX']).replace(',', '')) # 종가
+    fluc_rate = float(str(current_idx_data['FLUC_RT']).replace(',', ''))
+    # ... 생략 ...
     
     if fluc_rate > 0.5:
         regime = "🟢 강세장 (Bull Market)"
